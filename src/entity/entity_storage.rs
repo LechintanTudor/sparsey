@@ -7,12 +7,35 @@ pub(crate) struct EntityStorage {
 }
 
 impl EntityStorage {
+    #[inline]
     #[must_use]
     pub fn create(&mut self) -> Entity {
         if self.allocator.should_maintain_recyled() {
             self.maintain_recycled();
         }
 
+        self.create_maintained()
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn prepare_extend(&mut self, additional: usize) -> usize {
+        if self.allocator.should_maintain_recyled() {
+            self.maintain_recycled();
+        }
+
+        if additional == 0 {
+            return 0;
+        }
+
+        let min_sparse_len = self.allocator.sparse_len_for(additional);
+        self.entities.reserve(additional, min_sparse_len);
+        min_sparse_len
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn create_maintained(&mut self) -> Entity {
         let entity = self
             .allocator
             .allocate()

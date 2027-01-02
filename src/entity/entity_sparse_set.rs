@@ -9,6 +9,13 @@ pub(crate) struct EntitySparseSet {
 }
 
 impl EntitySparseSet {
+    #[inline]
+    pub fn reserve(&mut self, additional: usize, min_sparse_len: usize) {
+        self.entities.reserve(additional);
+        self.sparse.ensure_len(min_sparse_len);
+    }
+
+    #[inline]
     pub fn insert(&mut self, entity: Entity) {
         let slot = self.sparse.get_mut_or_allocate_at(entity.sparse());
 

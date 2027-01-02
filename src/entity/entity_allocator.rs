@@ -11,6 +11,7 @@ pub(crate) struct EntityAllocator {
 }
 
 impl EntityAllocator {
+    #[inline]
     #[must_use]
     pub fn allocate(&mut self) -> Option<Entity> {
         debug_assert!(!self.should_maintain_recyled());
@@ -48,6 +49,22 @@ impl EntityAllocator {
     #[must_use]
     pub fn should_maintain_recyled(&mut self) -> bool {
         *self.recycled_since_maintain.get_mut() != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn sparse_len_for(&mut self, additional: usize) -> usize {
+        let fresh = additional.saturating_sub(self.recycled.len());
+        if fresh == 0 {
+            return 0;
+        }
+
+        let next_index = *self.next_index.get_mut();
+        let fresh = u64::try_from(fresh).unwrap_or(u64::MAX);
+        let end = next_index
+            .saturating_add(fresh)
+            .min(u64::from(u32::MAX) + 1);
+        usize::try_from(end).unwrap_or(usize::MAX)
     }
 
     pub fn maintain_recycled(&mut self) -> impl Iterator<Item = Entity> + '_ {
