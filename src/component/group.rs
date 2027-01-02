@@ -48,6 +48,80 @@ impl GroupMetadata {
     }
 }
 
+pub(crate) unsafe fn aligned_groups(
+    components: &mut [AtomicRefCell<ComponentSparseSet>],
+    groups: &[Group],
+    group_mask: GroupMask,
+) -> GroupMask {
+    let mut aligned = 0u64;
+
+    for group_index in group_mask.iter_bit_indexes() {
+        let group = unsafe { groups.get_unchecked(group_index as usize) };
+        let is_aligned = components[group.metadata.storage_range()]
+            .iter_mut()
+            .all(|sparse_set| sparse_set.get_mut().len() == group.len);
+
+        if is_aligned {
+            aligned |= 1u64 << group_index;
+        }
+    }
+
+    GroupMask(aligned)
+}
+
+pub(crate) unsafe fn group_slice(
+    components: &mut [AtomicRefCell<ComponentSparseSet>],
+    groups: &mut [Group],
+    group_mask: GroupMask,
+    aligned_before: GroupMask,
+    entities: &[Entity],
+) {
+    let Some(&first_entity) = entities.first() else {
+        return;
+    };
+
+    let mut remaining_mask = GroupMask::EMPTY;
+    let mut group_index_iter = group_mask.iter_bit_indexes();
+
+    while let Some(group_index) = group_index_iter.next() {
+        let group = unsafe { groups.get_unchecked_mut(group_index as usize) };
+
+        let has_new_components = components[group.metadata.new_storage_range()]
+            .iter_mut()
+            .all(|sparse_set| sparse_set.get_mut().contains(first_entity));
+
+        if !has_new_components {
+            group_index_iter.0 &= group.metadata.skip_mask.0;
+            continue;
+        }
+
+        let bit = 1u64 << group_index;
+        if (aligned_before.0 & bit) != 0 {
+            let old_len = group.len;
+            let new_len = old_len + entities.len();
+
+            debug_assert!(components[group.metadata.storage_range()]
+                .iter_mut()
+                .all(|sparse_set| {
+                    let s = sparse_set.get_mut();
+                    s.len() == new_len && s.entities()[old_len..new_len] == *entities
+                }));
+
+            group.len = new_len;
+        } else {
+            remaining_mask.0 |= bit;
+        }
+    }
+
+    if remaining_mask != GroupMask::EMPTY {
+        for &entity in entities {
+            unsafe {
+                group(components, groups, remaining_mask, entity);
+            }
+        }
+    }
+}
+
 pub(crate) unsafe fn group(
     components: &mut [AtomicRefCell<ComponentSparseSet>],
     groups: &mut [Group],

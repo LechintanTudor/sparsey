@@ -1,6 +1,6 @@
 use crate::entity::{Entity, Version};
 use alloc::vec::Vec;
-use core::{fmt, iter, mem};
+use core::{fmt, mem};
 
 /// Maps entities to dense indexes.
 #[derive(Clone, Default)]
@@ -121,10 +121,21 @@ impl SparseVec {
         self.slots.clear();
     }
 
+    #[inline]
+    pub(crate) fn ensure_len(&mut self, min_len: usize) {
+        if min_len > self.slots.len() {
+            self.slots.resize(min_len, None);
+        }
+    }
+
     #[cold]
     fn extend_to_index(&mut self, index: usize) {
-        let extra_len = index.checked_next_power_of_two().unwrap_or(index) - self.slots.len() + 1;
-        self.slots.extend(iter::repeat_n(None, extra_len));
+        let min_len = index.checked_add(1).expect("SparseVec index overflow");
+        let new_len = min_len
+            .checked_next_power_of_two()
+            .unwrap_or(min_len)
+            .max(4);
+        self.slots.resize(new_len, None);
     }
 }
 

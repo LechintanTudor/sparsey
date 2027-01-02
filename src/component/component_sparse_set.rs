@@ -215,6 +215,25 @@ impl ComponentSparseSet {
     }
 
     #[inline]
+    pub unsafe fn reserve<T>(&mut self, additional: usize, min_sparse_len: usize)
+    where
+        T: Component,
+    {
+        self.sparse.ensure_len(min_sparse_len);
+
+        let required_cap = self
+            .len
+            .checked_add(additional)
+            .expect("Cannot grow sparse set");
+
+        if required_cap > self.cap {
+            unsafe {
+                self.grow_to_typed::<T>(required_cap);
+            }
+        }
+    }
+
+    #[inline]
     fn grow(&mut self) {
         unsafe {
             (self.vtable.grow)(self);
@@ -227,41 +246,48 @@ impl ComponentSparseSet {
     where
         T: Component,
     {
-        // Allocate new storage for entities and components.
-        let (new_entities, new_components, new_cap) = {
-            let new_cap = match self.cap {
-                0 => 4,
-                cap => {
-                    let new_cap = cap.saturating_add(cap);
-                    assert_ne!(new_cap, self.cap, "Cannot grow sparse set");
-                    new_cap
-                }
-            };
-
-            let (new_layout, new_components_offset) = Self::compute_layout::<T>(new_cap);
-
-            let Some(new_data) = NonNull::new(alloc::alloc(new_layout)) else {
-                alloc::handle_alloc_error(new_layout);
-            };
-
-            (
-                new_data.cast::<Entity>(),
-                new_data.byte_add(new_components_offset).cast::<T>(),
-                new_cap,
-            )
+        let required_cap = match self.cap {
+            0 => 4,
+            cap => {
+                let new_cap = cap.saturating_add(cap);
+                assert_ne!(new_cap, self.cap, "Cannot grow sparse set");
+                new_cap
+            }
         };
 
-        // Copy old entities and components to new location.
-        self.entities.copy_to_nonoverlapping(new_entities, self.len);
+        unsafe {
+            self.grow_to_typed::<T>(required_cap);
+        }
+    }
 
-        self.components
-            .cast::<T>()
-            .copy_to_nonoverlapping(new_components, self.len);
+    #[cold]
+    #[inline(never)]
+    unsafe fn grow_to_typed<T>(&mut self, required_cap: usize)
+    where
+        T: Component,
+    {
+        let new_cap = required_cap.max(self.cap.saturating_mul(2)).max(4);
+        let (new_layout, new_components_offset) = Self::compute_layout::<T>(new_cap);
 
-        // Deallocate old storage, if any.
+        let Some(new_data) = NonNull::new(unsafe { alloc::alloc(new_layout) }) else {
+            alloc::handle_alloc_error(new_layout);
+        };
+
+        let new_entities = new_data.cast::<Entity>();
+        let new_components = unsafe { new_data.byte_add(new_components_offset).cast::<T>() };
+
+        // Copy old entities and components and deallocate old storage, if any.
         if self.cap != 0 {
-            let (layout, _) = Self::compute_layout::<T>(self.cap);
-            alloc::dealloc(self.entities.cast().as_ptr(), layout);
+            unsafe {
+                self.entities.copy_to_nonoverlapping(new_entities, self.len);
+
+                self.components
+                    .cast::<T>()
+                    .copy_to_nonoverlapping(new_components, self.len);
+
+                let (layout, _) = Self::compute_layout::<T>(self.cap);
+                alloc::dealloc(self.entities.cast().as_ptr(), layout);
+            }
         }
 
         // Update pointers and capacity.

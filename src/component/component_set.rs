@@ -1,4 +1,6 @@
-use crate::component::{group, panic_missing_comp, ungroup, Component, GroupMask};
+use crate::component::{
+    aligned_groups, group, group_slice, panic_missing_comp, ungroup, Component, GroupMask,
+};
 use crate::entity::Entity;
 use crate::World;
 use core::any::TypeId;
@@ -81,7 +83,7 @@ macro_rules! impl_component_set {
             {
                 let mut group_mask = GroupMask::EMPTY;
 
-                let sparse_sets = ($({
+                let storage_indexes = ($({
                     let metadata = world
                         .components
                         .metadata
@@ -89,20 +91,45 @@ macro_rules! impl_component_set {
                         .unwrap_or_else(|| panic_missing_comp::<$Comp>());
 
                     group_mask |= metadata.insert_mask;
+                    metadata.storage_index
+                },)*);
 
+                let aligned_before = if group_mask != GroupMask::EMPTY {
+                    unsafe {
+                        aligned_groups(
+                            &mut world.components.components,
+                            &world.components.groups,
+                            group_mask,
+                        )
+                    }
+                } else {
+                    GroupMask::EMPTY
+                };
+
+                let sparse_sets = ($(
                     unsafe {
                         world
                             .components
                             .components
-                            .get_unchecked(metadata.storage_index)
+                            .get_unchecked(storage_indexes.$idx)
                             .as_ptr()
-                    }
-                },)*);
+                    },
+                )*);
+
+                let components = components.into_iter();
+                let (lower, _) = components.size_hint();
+                let min_sparse_len = world.entities.prepare_extend(lower);
+
+                if lower > 0 {
+                    unsafe {$(
+                        (*sparse_sets.$idx).reserve::<$Comp>(lower, min_sparse_len);
+                    )*}
+                }
 
                 let start_entity = world.entities.len();
 
-                components.into_iter().for_each(|components| {
-                    let entity = world.entities.create();
+                components.for_each(|components| {
+                    let entity = world.entities.create_maintained();
 
                     unsafe {$(
                         (*sparse_sets.$idx).insert(entity, components.$idx);
@@ -113,16 +140,15 @@ macro_rules! impl_component_set {
                     world.entities.as_slice().get_unchecked(start_entity..)
                 };
 
-                if group_mask != GroupMask::EMPTY {
-                    for &entity in new_entities {
-                        unsafe {
-                            group(
-                                &mut world.components.components,
-                                &mut world.components.groups,
-                                group_mask,
-                                entity,
-                            );
-                        }
+                if group_mask != GroupMask::EMPTY && !new_entities.is_empty() {
+                    unsafe {
+                        group_slice(
+                            &mut world.components.components,
+                            &mut world.components.groups,
+                            group_mask,
+                            aligned_before,
+                            new_entities,
+                        );
                     }
                 }
 
@@ -218,10 +244,13 @@ unsafe impl ComponentSet for () {
     where
         TComponents: IntoIterator<Item = Self>,
     {
+        let components = components.into_iter();
+        let (lower, _) = components.size_hint();
+        let _ = world.entities.prepare_extend(lower);
         let start_entity = world.entities.len();
 
-        components.into_iter().for_each(|()| {
-            let _ = world.entities.create();
+        components.for_each(|()| {
+            let _ = world.entities.create_maintained();
         });
 
         unsafe { world.entities.as_slice().get_unchecked(start_entity..) }
